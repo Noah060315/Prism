@@ -2596,6 +2596,9 @@
     <string name="close_the_player">Close the player</string>
     <string name="keep_holding_to_leave_immersive_mode">Keep holding to leave immersive mode (or press Back)</string>
     <string name="immersive_mode_settings">Immersive mode settings</string>
+    <string name="immersive_swipe_up_title">Swipe up to leave</string>
+    <string name="immersive_swipe_up_body">Swipe up from the bottom to show the exit button, or pull higher to leave right away.</string>
+    <string name="immersive_tutorial_got_it">Got it</string>
     <string name="s_phone">%1$s\'s Phone</string>
     <string name="this_phone">This Phone</string>
     <string name="from_the_album_2">From the album %1$s</string>

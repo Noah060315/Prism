@@ -40,6 +40,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -643,5 +644,105 @@ class HeroReflectionPreviewTest {
         val f = File(outPath)
         f.parentFile?.mkdirs()
         f.outputStream().use { rendered.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    @Test fun immersiveExitPillAndTutorialBehaviorAndPreview() {
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        ctx.getSharedPreferences("immersive_hints", android.content.Context.MODE_PRIVATE).edit().clear().commit()
+        assertTrue(!com.prism.music.ui.player.ImmersiveHints.hasSeenExitSwipe(ctx))
+        com.prism.music.ui.player.ImmersiveHints.markExitSwipeSeen(ctx)
+        assertTrue(com.prism.music.ui.player.ImmersiveHints.hasSeenExitSwipe(ctx))
+
+        var exited = false
+        var dismissed = false
+        val coverBmp = loadCoverBitmap()
+        val coverImg = coverBmp.asImageBitmap()
+        val settings = AppSettings(themeMode = ThemeMode.DARK, reduceMotion = true)
+
+        compose.setContent {
+            CompositionLocalProvider(LocalAppSettings provides settings) {
+                PrismTheme(settings, artworkColor = null) {
+                    Row(
+                        Modifier
+                            .testTag("immersiveExitPreview")
+                            .background(Color(0xFF141418))
+                            .padding(18.dp),
+                        horizontalArrangement = Arrangement.spacedBy(18.dp),
+                    ) {
+                        listOf("First-Time Tutorial" to true, "Swiped Up Exit Button" to false).forEach { (title, tutorial) ->
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(bottom = 8.dp))
+                                Box(
+                                    Modifier
+                                        .width(356.dp)
+                                        .height(750.dp)
+                                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(26.dp))
+                                        .background(Color.Black),
+                                ) {
+                                    Image(coverImg, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                                    Box(
+                                        Modifier
+                                            .fillMaxSize()
+                                            .background(
+                                                Brush.verticalGradient(
+                                                    0f to Color.Black.copy(alpha = 0.28f),
+                                                    0.5f to Color.Black.copy(alpha = 0.35f),
+                                                    1f to Color.Black.copy(alpha = 0.80f),
+                                                ),
+                                            ),
+                                    )
+                                    Column(
+                                        Modifier
+                                            .align(Alignment.Center)
+                                            .padding(horizontal = 28.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                    ) {
+                                        Text(
+                                            "We're running all the\nred lights down",
+                                            style = MaterialTheme.typography.headlineMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White,
+                                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                        )
+                                    }
+                                    Box(
+                                        Modifier
+                                            .align(Alignment.BottomCenter)
+                                            .padding(horizontal = 24.dp, vertical = 32.dp),
+                                    ) {
+                                        if (tutorial) {
+                                            com.prism.music.ui.player.ImmersiveExitTutorial(
+                                                reduceMotion = true,
+                                                onDismiss = { dismissed = true },
+                                            )
+                                        } else {
+                                            com.prism.music.ui.player.ImmersiveExitPill(
+                                                directReady = false,
+                                                pullAlpha = 1f,
+                                                onClick = { exited = true },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val rendered = compose.onNodeWithTag("immersiveExitPreview").captureToImage().asAndroidBitmap()
+        assertTrue(rendered.width > 600 && rendered.height > 600)
+        compose.onNodeWithTag("immersiveTutorialGotIt").performClick()
+        compose.onNodeWithTag("immersiveExitButton").performClick()
+        assertTrue(dismissed)
+        assertTrue(exited)
+
+        val outPath = System.getProperty("preview.immersive.out")
+        if (!outPath.isNullOrBlank()) {
+            val f = File(outPath)
+            f.parentFile?.mkdirs()
+            f.outputStream().use { rendered.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        }
     }
 }
