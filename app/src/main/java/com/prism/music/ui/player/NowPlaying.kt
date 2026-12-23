@@ -730,6 +730,7 @@ fun NowPlayingScreen(onCollapse: () -> Unit) {
     // ---------------------------------------------------------------- Artwork
     // The cover picked for the song or its album (#305), else its own.
     val songArt = c.covers.art(song)
+    WarmNextSongArt(settings)
     val artUrl = hiRes(songArt, 1200)
     // Decoded at full size whatever size the cover is first laid out at (#86): opened mid-animation or with lyrics
     // open it starts out small, and the picture decoded for that size was then stretched over the whole cover.
@@ -2399,3 +2400,29 @@ internal fun PlayerCoverImage(
 internal fun lyricsDeckHides(
     lyricsOpen: Boolean, controlsOpen: Boolean, volumeDragging: Boolean, singControls: Boolean, controlsStay: Boolean, karaokeScoring: Boolean,
 ): Boolean = lyricsOpen && controlsOpen && !volumeDragging && !singControls && !controlsStay && !karaokeScoring
+
+/**
+ * The next song's cover, blurred background (and Reflect blur's reflection) made while this one plays, so they're in
+ * the moment it starts instead of being worked out then. A little after the song starts, not at the same moment.
+ */
+@Composable
+private fun WarmNextSongArt(settings: com.prism.music.data.prefs.AppSettings) {
+    val c = LocalContainer.current
+    val queue by c.player.queue.collectAsState()
+    val index by c.player.currentIndex.collectAsState()
+    val next = remember(queue, index) { queue.indexOfFirst { it.index == index }.takeIf { it >= 0 }?.let { queue.getOrNull(it + 1)?.song } }
+    val art = next?.let { c.covers.art(it) } ?: return
+    val context = LocalContext.current
+    val bg = settings.player.background
+    LaunchedEffect(art, settings.fullBleedArtwork, bg, settings.player.blur) {
+        kotlinx.coroutines.delay(2_000)
+        runCatching {
+            warmPlayerArt(
+                context, art, settings.fullBleedArtwork,
+                meshToo = bg == com.prism.music.data.prefs.PlayerBackground.MESH,
+                blurStrength = settings.player.blur,
+                reflectToo = bg == com.prism.music.data.prefs.PlayerBackground.REFLECT_BLUR,
+            )
+        }
+    }
+}

@@ -230,7 +230,7 @@ fun CanvasPlayer(
     }
 
     // 1.8.6 (R2): it comes in from the cover over half a second, never pops.
-    val alpha by animateFloatAsState(if (clip.rendered) 1f else 0f, tween(if (clip.rendered) 500 else 320), label = "canvasAlpha")
+    val alpha by animateFloatAsState(if (clip.rendered) 1f else 0f, tween(if (clip.rendered) 300 else 240), label = "canvasAlpha")
     // In over the loop's last moments; gone at once when the real first frame is under it.
     val stillAlpha by animateFloatAsState(
         if (restart.shown && still != null) 1f else 0f, androidx.compose.animation.core.snap(), label = "canvasRestart",
