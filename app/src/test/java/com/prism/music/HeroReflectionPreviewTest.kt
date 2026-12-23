@@ -745,4 +745,238 @@ class HeroReflectionPreviewTest {
             f.outputStream().use { rendered.compress(Bitmap.CompressFormat.PNG, 100, it) }
         }
     }
+
+    @Test fun canvasReflectionStaysVisibleAndSmoothFadePreview() {
+        // Banner Canvas (!canvasBehind) keeps HeroReflectionLayer at full opacity instead of vanishing on canvasCover=1f.
+        assertTrue(
+            com.prism.music.ui.player.heroReflectionAlpha(
+                heroVisible = 1f,
+                canvasBehind = false,
+                canvasBehindShown = 0f,
+                collapsed = 0f,
+                fullBlur = 0f,
+                blackout = 0f,
+            ) == 1f,
+        )
+        // Full-screen Canvas (canvasBehind=true) hides the reflection once shown, and shows it while loading.
+        assertTrue(
+            com.prism.music.ui.player.heroReflectionAlpha(
+                heroVisible = 1f,
+                canvasBehind = true,
+                canvasBehindShown = 1f,
+                collapsed = 0f,
+                fullBlur = 0f,
+                blackout = 0f,
+            ) == 0f,
+        )
+        assertTrue(
+            com.prism.music.ui.player.heroReflectionAlpha(
+                heroVisible = 1f,
+                canvasBehind = true,
+                canvasBehindShown = 0f,
+                collapsed = 0f,
+                fullBlur = 0f,
+                blackout = 0f,
+            ) == 1f,
+        )
+        // Open lyrics/queue panels and blackout fade the reflection cleanly to zero.
+        assertTrue(
+            com.prism.music.ui.player.heroReflectionAlpha(
+                heroVisible = 1f,
+                canvasBehind = false,
+                canvasBehindShown = 0f,
+                collapsed = 0f,
+                fullBlur = 1f,
+                blackout = 0f,
+            ) == 0f,
+        )
+        assertTrue(
+            com.prism.music.ui.player.heroReflectionAlpha(
+                heroVisible = 1f,
+                canvasBehind = false,
+                canvasBehindShown = 0f,
+                collapsed = 0f,
+                fullBlur = 0f,
+                blackout = 1f,
+            ) == 0f,
+        )
+
+        // Canvas bottom fade uses an 8-stop cosine S-curve matching heroBottomFadeBrush.
+        val colors = com.prism.music.ui.player.CANVAS_FADE_COLORS
+        val stops = com.prism.music.ui.player.CANVAS_FADE_STOPS
+        assertTrue(colors.size == 8 && stops.size == 8)
+        assertTrue(stops.first() == 0f && stops.last() == 1f)
+        assertTrue(((colors.first() ushr 24) and 0xFF) == 0xFF && ((colors.last() ushr 24) and 0xFF) == 0x00)
+        for (i in 1 until stops.size) {
+            assertTrue(stops[i] > stops[i - 1])
+            assertTrue(((colors[i] ushr 24) and 0xFF) < ((colors[i - 1] ushr 24) and 0xFF))
+        }
+        assertNotNull(com.prism.music.ui.player.bottomFadeShader(1000f, 0.32f, 0f))
+
+        val outPath = System.getProperty("preview.canvas.out") ?: return
+        val coverBmp = loadCoverBitmap()
+        val small = Bitmap.createScaledBitmap(coverBmp, 160, 160, true)
+        val blurBackdrop = com.prism.music.ui.theme.boxBlur(Bitmap.createScaledBitmap(coverBmp, 128, 128, true), 3, 12).asImageBitmap()
+        val reflection = buildHeroReflection(small)!!
+        val coverImg = coverBmp.asImageBitmap()
+        val settings = AppSettings(themeMode = ThemeMode.DARK, reduceMotion = true)
+        val heroHeight = 385.dp
+
+        data class Panel(val title: String, val reflect: Boolean, val smooth: Boolean, val blackBg: Boolean)
+        val panels = listOf(
+            Panel("Before: Canvas ON (old linear fade)", reflect = false, smooth = false, blackBg = true),
+            Panel("After: Canvas ON + Reflect blur", reflect = true, smooth = true, blackBg = false),
+            Panel("After: Canvas ON + Black bg", reflect = false, smooth = true, blackBg = true),
+        )
+
+        compose.setContent {
+            CompositionLocalProvider(LocalAppSettings provides settings) {
+                PrismTheme(settings, artworkColor = null) {
+                    Row(
+                        Modifier
+                            .testTag("canvasFixPreview")
+                            .background(Color(0xFF141418))
+                            .padding(18.dp),
+                        horizontalArrangement = Arrangement.spacedBy(18.dp),
+                    ) {
+                        panels.forEach { panel ->
+                            val fade = if (panel.smooth) 0.32f else 0.24f
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(panel.title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(bottom = 8.dp))
+                                Box(
+                                    Modifier
+                                        .width(356.dp)
+                                        .height(750.dp)
+                                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(26.dp))
+                                        .background(Color.Black),
+                                ) {
+                                    if (!panel.blackBg) {
+                                        com.prism.music.ui.player.FullArtworkBlurBackdrop(blurBackdrop, Modifier.fillMaxSize())
+                                    }
+                                    if (panel.reflect) {
+                                        HeroReflectionLayer(
+                                            reflection = reflection,
+                                            heroHeight = heroHeight,
+                                            heroFade = fade,
+                                            fit = false,
+                                            alpha = {
+                                                com.prism.music.ui.player.heroReflectionAlpha(
+                                                    heroVisible = 1f,
+                                                    canvasBehind = false,
+                                                    canvasBehindShown = 0f,
+                                                    collapsed = 0f,
+                                                    fullBlur = 0f,
+                                                    blackout = 0f,
+                                                )
+                                            },
+                                        )
+                                    }
+                                    Box(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .height(heroHeight)
+                                            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                                            .drawWithContent {
+                                                drawContent()
+                                                val brush = if (panel.smooth) {
+                                                    heroBottomFadeBrush(size.height * (1f - fade), size.height)
+                                                } else {
+                                                    Brush.verticalGradient(
+                                                        listOf(Color.Black, Color.Transparent),
+                                                        startY = size.height * (1f - fade),
+                                                        endY = size.height,
+                                                    )
+                                                }
+                                                drawRect(brush, blendMode = BlendMode.DstIn)
+                                            },
+                                    ) {
+                                        Image(coverImg, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                                    }
+                                    Column(
+                                        Modifier
+                                            .align(Alignment.BottomCenter)
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 24.dp, vertical = 20.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                    ) {
+                                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                            Column(Modifier.weight(1f)) {
+                                                Text("drivers license", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = Color.White)
+                                                Text("Olivia Rodrigo", style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = 0.68f))
+                                            }
+                                            Box(Modifier.size(38.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
+                                                Icon(PrismIcons.Heart, null, Modifier.size(19.dp), tint = Color.White)
+                                            }
+                                            Spacer(Modifier.width(10.dp))
+                                            Box(Modifier.size(38.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
+                                                Icon(PrismIcons.More, null, Modifier.size(19.dp), tint = Color.White)
+                                            }
+                                        }
+                                        Spacer(Modifier.height(14.dp))
+                                        Text(
+                                            "And I just can't imagine how you co...  ›",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = Color.White.copy(alpha = 0.90f),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                        Spacer(Modifier.height(14.dp))
+                                        Box(Modifier.fillMaxWidth().height(5.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.25f))) {
+                                            Box(Modifier.fillMaxWidth(0.32f).height(5.dp).background(Color(0xFFA79ED3)))
+                                        }
+                                        Spacer(Modifier.height(6.dp))
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            Text("1:09", style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.58f))
+                                            Text("-2:54", style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.58f))
+                                        }
+                                        Spacer(Modifier.height(6.dp))
+                                        LocalQualityPager(
+                                            active = LocalQuality.ATMOS,
+                                            hiResLossless = false,
+                                            switching = false,
+                                            onSelect = {},
+                                        )
+                                        Spacer(Modifier.height(14.dp))
+                                        Row(
+                                            Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Icon(PrismIcons.Shuffle, null, Modifier.size(22.dp), tint = Color.White.copy(alpha = 0.55f))
+                                            Icon(PrismIcons.Previous, null, Modifier.size(32.dp), tint = Color.White)
+                                            Box(Modifier.size(60.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.20f)), contentAlignment = Alignment.Center) {
+                                                Icon(PrismIcons.Pause, null, Modifier.size(28.dp), tint = Color.White)
+                                            }
+                                            Icon(PrismIcons.Next, null, Modifier.size(32.dp), tint = Color.White)
+                                            Icon(PrismIcons.Repeat, null, Modifier.size(22.dp), tint = Color.White.copy(alpha = 0.55f))
+                                        }
+                                        Spacer(Modifier.height(18.dp))
+                                        Row(
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .height(48.dp)
+                                                .clip(CircleShape)
+                                                .background(Color.White.copy(alpha = 0.08f))
+                                                .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape)
+                                                .padding(horizontal = 24.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            listOf(PrismIcons.Lyrics, PrismIcons.Queue, PrismIcons.Heart).forEach {
+                                                Icon(it, null, Modifier.size(20.dp), tint = Color.White.copy(alpha = 0.72f))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val rendered = compose.onNodeWithTag("canvasFixPreview").captureToImage().asAndroidBitmap()
+        val f = File(outPath)
+        f.parentFile?.mkdirs()
+        f.outputStream().use { rendered.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
 }

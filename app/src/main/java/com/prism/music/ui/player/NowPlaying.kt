@@ -233,6 +233,20 @@ internal fun canvasEdgeBanner(edgeCover: Boolean, fills: Boolean, hasLoop: Boole
 internal fun heroTarget(heroMode: Boolean, picture: Boolean, canvas: Boolean): Boolean = heroMode && (picture || canvas)
 
 /**
+ * Alpha of [HeroReflectionLayer] behind the full-bleed banner (still cover or banner Canvas).
+ * Unlike the static cover's alpha, banner Canvas ([!canvasBehind]) keeps the reflection alive underneath its bottom
+ * fade while full-screen Canvas ([canvasBehind]) hides it cleanly via [coverOverCanvas].
+ */
+internal fun heroReflectionAlpha(
+    heroVisible: Float,
+    canvasBehind: Boolean,
+    canvasBehindShown: Float,
+    collapsed: Float,
+    fullBlur: Float,
+    blackout: Float,
+): Float = (heroVisible * coverOverCanvas(canvasBehind, canvasBehindShown, collapsed) * (1f - fullBlur) * (1f - blackout)).coerceIn(0f, 1f)
+
+/**
  * The last song's picture stays under the new one only while that one loads (#244). A song whose own picture can't be
  * had (no address, or it failed) drops it: it stayed for the whole song, another artist's cover on this one (owner,
  * 2026-11-13: The Beatles' cover on a Memphis May Fire song).
@@ -1026,7 +1040,6 @@ fun NowPlayingScreen(onCollapse: () -> Unit) {
             .onPreviewKeyEvent { canvasTouches.tryEmit(Unit); false },
     ) {
         // ------------------------------------------------ Backdrop
-        Box(Modifier.fillMaxSize()) {
         when (playerBg) {
             com.prism.music.data.prefs.PlayerBackground.MESH -> {
                 if (fullBlur < 1f) ArtworkMeshBackdrop(
@@ -1127,7 +1140,7 @@ fun NowPlayingScreen(onCollapse: () -> Unit) {
                     heroHeight = heroHeight,
                     heroFade = effectiveFade,
                     fit = fit,
-                    alpha = { heroAlpha() * (1f - fullBlur) * (1f - blackout) },
+                    alpha = { heroReflectionAlpha(heroVisible(), canvasBehind, canvasBehindShown, p(), fullBlur, blackout) },
                 )
             }
             Box(
@@ -1170,7 +1183,7 @@ fun NowPlayingScreen(onCollapse: () -> Unit) {
                 CanvasPlayer(
                     clip, canvasSaved, isPlaying,
                     Modifier.fillMaxWidth().height(heroHeight),
-                    bottomFade = heroFade,
+                    bottomFade = effectiveFade,
                     presentationAlpha = { heroT.value * (1f - 2f * p()).coerceIn(0f, 1f) * canvasBlendAlpha(blendState.value, song.id) },
                     onCoverChanged = { canvasCover = it },
                 )
@@ -1178,7 +1191,6 @@ fun NowPlayingScreen(onCollapse: () -> Unit) {
         }
         // Status-bar scrim (none on the White background, whose status bar has dark icons)
         if (!inkLight) Box(Modifier.fillMaxWidth().height(statusTop + DISMISS_STRIP).background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.32f), Color.Transparent))))
-        }
 
         val dismissGesture = Modifier.pointerInput(Unit) {
             detectVerticalDragGestures(
