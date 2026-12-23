@@ -131,8 +131,19 @@ internal fun WidePlayerContent(
             // What's on the player (1.8.0) hides parts here too.
             if (settings.shows(PlayerPart.PROGRESS)) {
                 val toggleStatsPane = { onPane(if (pane == PlayerPane.STATS) PlayerPane.LYRICS else PlayerPane.STATS) }
+                val qualityStats = rememberQualityNerdStats()
+                val hasMinimalQuality = hasQualityLogo || lossyBadgeFor(
+                    stats = qualityStats,
+                    qualities = localQualities,
+                    active = activeLocalQuality,
+                    videoMode = videoMode,
+                    showStreamQuality = settings.showQuality,
+                ) != null
+                var centerChipVisible by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
                 PlayheadScrubber(position, pc.shownDuration) {
-                    if (!BestPartChip() && !hasQualityLogo && settings.showQuality) {
+                    val shown = BestPartChip()
+                    if (centerChipVisible != shown) androidx.compose.runtime.SideEffect { centerChipVisible = shown }
+                    if (!shown && !hasMinimalQuality && settings.showQuality) {
                         QualityLabel(
                             Modifier.align(Alignment.Center),
                             selected = pane == PlayerPane.STATS,
@@ -148,6 +159,9 @@ internal fun WidePlayerContent(
                     videoMode = videoMode,
                     statsSelected = pane == PlayerPane.STATS,
                     compact = short,
+                    stats = qualityStats,
+                    showStreamQuality = settings.showQuality,
+                    bestPartVisible = centerChipVisible,
                     onSelect = { pc.setLocalQuality(it) },
                     onOpenStats = toggleStatsPane,
                 )

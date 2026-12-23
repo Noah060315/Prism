@@ -3371,6 +3371,7 @@
     <string name="line">Line</string>
     <string name="color_mesh">Color mesh</string>
     <string name="blurred_cover">Blurred cover</string>
+    <string name="reflect_blur">Reflect blur</string>
     <string name="your_background">Your background</string>
     <string name="play_button">Play button</string>
     <string name="transport_filled_play">Filled play button</string>

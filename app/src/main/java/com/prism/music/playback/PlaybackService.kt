@@ -1093,8 +1093,19 @@ open class PlaybackService : MediaLibraryService(), Player.Listener {
             if (!player.addedCopyComing(song.id)) c.queue.userQueued.value = c.queue.userQueued.value - song.id
         }
         if (player.isPlaying) playStartedAt = SystemClock.elapsedRealtime()
-        c.nerdStats.value = NerdStats(videoId = song.id, outputDevice = AudioEffects.outputDevice(this))
-        c.streamDetails[song.id]?.let { applyStreamStats(song.id) }
+        val prevStats = c.nerdStats.value
+        val activeFmt = player.audioFormat
+        c.nerdStats.value = NerdStats(
+            videoId = song.id,
+            outputDevice = AudioEffects.outputDevice(this),
+            audioSessionId = player.audioSessionId,
+            decoder = if (activeFmt != null) prevStats.decoder else "",
+            outputEncoding = if (activeFmt != null) prevStats.outputEncoding else "",
+            outputSampleRate = if (activeFmt != null) prevStats.outputSampleRate else 0,
+            offload = if (activeFmt != null) prevStats.offload else false,
+            spatializer = if (activeFmt != null) prevStats.spatializer else "",
+        )
+        applyStreamStats(song.id)
         // Recently played (#296: not while history is paused).
         if (!com.prism.music.data.HistoryPause.paused(c.settings.current.behavior)) scope.launch(Dispatchers.IO) { c.library.recordPlayed(song) }
         scope.launch { c.bestParts.onSongStarted(song) }
@@ -3365,22 +3376,63 @@ open class PlaybackService : MediaLibraryService(), Player.Listener {
             runCatching { session.isAutoCompanionController(controller) || session.isAutomotiveController(controller) }.getOrDefault(false)
 
     fun applyStreamStats(id: String) {
-        val (source, s) = c.streamDetails[id] ?: return
         if (player.currentMediaItem?.mediaId != id && player.currentMediaItem?.videoModeId != id) return
+        val cur = c.nerdStats.value
+        val details = c.streamDetails[id]
+        val source = details?.first ?: cur.source
+        val s = details?.second
+        val copy = if (s == null && (source == "Cached" || source == "Downloaded")) c.copyFormat(id) else null
+        val fmt = player.audioFormat
+        val local = c.localLossless.matched[id]
         // Downloaded and cached songs have no stream info this session: work the bitrate out
         // from the saved file's size over the song's length.
-        val savedBytes = if (s == null) savedLength(id) else 0L
+        val savedBytes = if (s == null) savedLength(id).takeIf { it > 0 } ?: copy?.length?.takeIf { it > 0 } ?: 0L else 0L
         val durationMs = player.duration.takeIf { it > 0 && it != C.TIME_UNSET }
             ?: player.currentMediaItem?.toSong()?.durationSec?.takeIf { it > 0 }?.times(1000L) ?: 0L
         val savedKbps = if (savedBytes > 0 && durationMs > 0) (savedBytes * 8 / durationMs).toInt() else 0
-        c.nerdStats.value = c.nerdStats.value.copy(
+        val fmtBitrateKbps = (fmt?.averageBitrate?.takeIf { it > 0 } ?: fmt?.bitrate?.takeIf { it > 0 })?.let { it / 1000 } ?: 0
+        val fmtBitDepth = when (fmt?.pcmEncoding) {
+            C.ENCODING_PCM_8BIT -> 8
+            C.ENCODING_PCM_16BIT, C.ENCODING_PCM_16BIT_BIG_ENDIAN -> 16
+            C.ENCODING_PCM_24BIT, C.ENCODING_PCM_24BIT_BIG_ENDIAN -> 24
+            C.ENCODING_PCM_32BIT, C.ENCODING_PCM_32BIT_BIG_ENDIAN, C.ENCODING_PCM_FLOAT -> 32
+            else -> 0
+        }
+        c.nerdStats.value = cur.copy(
             source = source,
-            itag = s?.itag ?: 0,
-            container = s?.mimeType ?: c.nerdStats.value.container,
-            codec = s?.codec ?: c.nerdStats.value.codec,
-            streamBitrateKbps = s?.bitrate ?: savedKbps.takeIf { it > 0 } ?: c.nerdStats.value.streamBitrateKbps,
-            contentLength = s?.contentLength ?: savedBytes,
-            client = s?.client ?: "",
+            itag = s?.itag?.takeIf { it > 0 } ?: copy?.itag?.takeIf { it > 0 } ?: cur.itag,
+            container = s?.mimeType?.takeIf { it.isNotBlank() }
+                ?: fmt?.containerMimeType?.takeIf { it.isNotBlank() }
+                ?: copy?.let { com.prism.music.data.stream.CachedFormat.containerOf(it.itag) }
+                ?: cur.container,
+            codec = s?.codec?.takeIf { it.isNotBlank() }
+                ?: fmt?.codecs?.takeIf { it.isNotBlank() }
+                ?: fmt?.sampleMimeType?.takeIf { it.isNotBlank() }
+                ?: copy?.let { com.prism.music.data.stream.CachedFormat.codecOf(it.itag) }
+                ?: local?.mime?.takeIf { it.isNotBlank() }
+                ?: cur.codec,
+            sampleRate = fmt?.sampleRate?.takeIf { it > 0 }
+                ?: cur.sampleRate.takeIf { it > 0 }
+                ?: local?.sampleRate?.takeIf { it > 0 }
+                ?: copy?.let { com.prism.music.data.stream.CachedFormat.sampleRateOf(it.itag) }
+                ?: 0,
+            channels = fmt?.channelCount?.takeIf { it > 0 }
+                ?: cur.channels.takeIf { it > 0 }
+                ?: copy?.let { com.prism.music.data.stream.CachedFormat.channelsOf(it.itag) }
+                ?: 0,
+            bitDepth = fmtBitDepth.takeIf { it > 0 }
+                ?: cur.bitDepth.takeIf { it > 0 }
+                ?: local?.bitDepth?.takeIf { it > 0 }
+                ?: 0,
+            streamBitrateKbps = s?.bitrate?.takeIf { it > 0 }
+                ?: savedKbps.takeIf { it > 0 }
+                ?: fmtBitrateKbps.takeIf { it > 0 }
+                ?: local?.bitrateKbps?.takeIf { it > 0 }
+                ?: cur.streamBitrateKbps,
+            contentLength = s?.contentLength?.takeIf { it > 0 }
+                ?: savedBytes.takeIf { it > 0 }
+                ?: cur.contentLength,
+            client = s?.client?.takeIf { it.isNotBlank() } ?: cur.client,
             undecodedFile = c.localLossless.streamInstead[id].orEmpty(),
         )
     }
@@ -3980,10 +4032,21 @@ open class PlaybackService : MediaLibraryService(), Player.Listener {
             )
         }
 
-        // The length isn't always known when a downloaded song starts; fill its bitrate in once it is.
-        override fun onTimelineChanged(eventTime: AnalyticsListener.EventTime, reason: Int) {
+        private fun refreshMissingStats() {
             val id = player.currentMediaItem?.mediaId ?: return
-            if (c.nerdStats.value.streamBitrateKbps <= 0) applyStreamStats(id)
+            val s = c.nerdStats.value
+            if (s.streamBitrateKbps <= 0 || s.codec.isBlank() || s.sampleRate <= 0 || s.itag <= 0) {
+                applyStreamStats(id)
+            }
+        }
+
+        // The length or active decoder format isn't always known right at transition; fill missing stats once ready.
+        override fun onTimelineChanged(eventTime: AnalyticsListener.EventTime, reason: Int) = refreshMissingStats()
+
+        override fun onTracksChanged(eventTime: AnalyticsListener.EventTime, tracks: androidx.media3.common.Tracks) = refreshMissingStats()
+
+        override fun onPlaybackStateChanged(eventTime: AnalyticsListener.EventTime, state: Int) {
+            if (state == Player.STATE_READY) refreshMissingStats()
         }
 
         override fun onAudioDecoderInitialized(

@@ -20,6 +20,7 @@ import com.prism.music.ui.player.singleQualityFor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -341,6 +342,71 @@ class LocalAtmosLosslessToggleTest {
         assertEquals(
             "Dolby Atmos · 768 kbps · 48 kHz",
             qualityText(NerdStats(source = "Dolby Atmos · Dolby Atmos on this phone", codec = "audio/eac3-joc", streamBitrateKbps = 768, sampleRate = 48_000)),
+        )
+    }
+
+    @Test fun lossyBadgesAlwaysShowCodecThenBitrateAndCachedItagMetadata() {
+        val empty = LocalLossless.SongQualities()
+        // YouTube stream -> radio icon (isLocal = false), Codec first, Bitrate second
+        val ytStream = com.prism.music.ui.player.lossyBadgeFor(
+            stats = NerdStats(source = "Streaming", codec = "opus", streamBitrateKbps = 256),
+            qualities = empty,
+            active = null,
+            videoMode = false,
+        )
+        assertNotNull(ytStream)
+        assertFalse(ytStream!!.isLocal)
+        assertEquals("Opus", ytStream.codec)
+        assertEquals("256 kbps", ytStream.bitrateText)
+        assertEquals("Opus · 256 kbps", ytStream.displayText)
+
+        // Cached YT copy (itag 774) recovers Codec, container, sample rate & channels even if codec was blank
+        val ytCached = com.prism.music.ui.player.lossyBadgeFor(
+            stats = NerdStats(source = "Cached", itag = 774, codec = "", streamBitrateKbps = 263),
+            qualities = empty,
+            active = null,
+            videoMode = false,
+        )
+        assertNotNull(ytCached)
+        assertFalse(ytCached!!.isLocal)
+        assertEquals("Opus · 263 kbps", ytCached.displayText)
+        assertEquals("audio/webm", com.prism.music.data.stream.CachedFormat.containerOf(774))
+        assertEquals(48_000, com.prism.music.data.stream.CachedFormat.sampleRateOf(774))
+        assertEquals(2, com.prism.music.data.stream.CachedFormat.channelsOf(774))
+
+        // Local MP3 -> waveform icon (isLocal = true), ALWAYS Codec first then Bitrate ("MP3 · 320 kbps")
+        val localMp3 = com.prism.music.ui.player.lossyBadgeFor(
+            stats = NerdStats(source = "Your file · MP3 · 320 kbps", codec = "audio/mpeg", streamBitrateKbps = 320),
+            qualities = empty,
+            active = LocalQuality.LOSSY,
+            videoMode = false,
+        )
+        assertNotNull(localMp3)
+        assertTrue(localMp3!!.isLocal)
+        assertEquals("MP3", localMp3.codec)
+        assertEquals("320 kbps", localMp3.bitrateText)
+        assertEquals("MP3 · 320 kbps", localMp3.displayText)
+
+        // Local AAC -> waveform icon (isLocal = true), Codec first then Bitrate
+        val localAac = com.prism.music.ui.player.lossyBadgeFor(
+            stats = NerdStats(source = "On this phone · AAC", codec = "mp4a.40.2", streamBitrateKbps = 256),
+            qualities = empty,
+            active = LocalQuality.LOSSY,
+            videoMode = false,
+        )
+        assertNotNull(localAac)
+        assertTrue(localAac!!.isLocal)
+        assertEquals("AAC · 256 kbps", localAac.displayText)
+
+        // Hidden when showStreamQuality is false or Atmos/Lossless is present
+        assertNull(
+            com.prism.music.ui.player.lossyBadgeFor(
+                stats = NerdStats(source = "Streaming", codec = "opus", streamBitrateKbps = 256),
+                qualities = empty,
+                active = null,
+                videoMode = false,
+                showStreamQuality = false,
+            ),
         )
     }
 

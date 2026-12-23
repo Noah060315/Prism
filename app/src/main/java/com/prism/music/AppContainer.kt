@@ -525,6 +525,8 @@ class AppContainer(val app: Application) {
      * Stats for nerds' line on where [songId]'s quality comes from: the saved copy that plays and its format, or Premium's
      * best held back by the mobile data quality. Null when there's nothing to say.
      */
+    fun copyFormat(songId: String): CachedFormat? = copyFormats[songId]
+
     fun streamNote(songId: String): String? {
         val (source, s) = streamDetails[songId] ?: return null
         return com.prism.music.ui.player.streamQualityNote(source, s?.heldBack, copyFormats[songId])

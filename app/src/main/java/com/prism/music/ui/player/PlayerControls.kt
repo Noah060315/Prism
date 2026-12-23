@@ -205,7 +205,7 @@ fun ThinSlider(
     Box(
         modifier
             .fillMaxWidth()
-            .height(activeHeight + 22.dp)
+            .height(activeHeight + 18.dp)
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -518,7 +518,18 @@ fun PlayerScrubber(positionMs: Long, durationMs: Long, centerLabel: @Composable 
             markTag = com.prism.music.ui.screens.TRANSITION_PLAYER_MARK_TAG,
             markLabel = tr(R.string.transition_edit),
         )
-        Box(Modifier.fillMaxWidth().offset(y = (-9).dp).heightIn(min = 16.dp)) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .animateContentSize(tween(280, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+                .heightIn(min = 16.dp)
+                .layout { measurable, constraints ->
+                    val p = measurable.measure(constraints)
+                    val lift = 7.dp.roundToPx()
+                    val h = (p.height - lift).coerceAtLeast(10.dp.roundToPx())
+                    layout(p.width, h) { p.placeRelative(0, -lift) }
+                },
+        ) {
             val elapsed = settings.player.times == com.prism.music.data.prefs.PlayerTimes.BOTH || settings.player.times == com.prism.music.data.prefs.PlayerTimes.ELAPSED
             val left = settings.player.times == com.prism.music.data.prefs.PlayerTimes.BOTH || settings.player.times == com.prism.music.data.prefs.PlayerTimes.LEFT
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

@@ -1,6 +1,7 @@
 package com.prism.music.ui.player
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -46,6 +47,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -59,18 +61,54 @@ import androidx.core.graphics.ColorUtils
 import com.prism.music.R
 import com.prism.music.data.local.LocalLossless
 import com.prism.music.data.local.LocalQuality
+import com.prism.music.data.local.OwnFiles
 import com.prism.music.data.prefs.PlayerBackground
+import com.prism.music.data.stream.CachedFormat
+import com.prism.music.playback.NerdStats
+import com.prism.music.ui.theme.PrismIcons
 import com.prism.music.ui.theme.rememberHaptics
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import androidx.compose.runtime.collectAsState
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** Whether the rendered backdrop directly behind the player scrubber/badge is bright enough for dark/black icons. */
 val LocalPlayerBackdropBright = compositionLocalOf { false }
 
+/**
+ * Observes only the quality-relevant fields of [NerdStats] so periodic 1 Hz buffer/bandwidth updates
+ * do not recompose the Now Playing scrubber or quality badge.
+ */
+@Composable
+fun rememberQualityNerdStats(): NerdStats {
+    val c = com.prism.music.ui.theme.LocalContainer.current
+    val initial = c.nerdStats.value
+    val stats by remember(c) {
+        c.nerdStats.map {
+            NerdStats(
+                source = it.source,
+                itag = it.itag,
+                codec = it.codec,
+                streamBitrateKbps = it.streamBitrateKbps,
+            )
+        }.distinctUntilChanged()
+    }.collectAsState(
+        initial = NerdStats(
+            source = initial.source,
+            itag = initial.itag,
+            codec = initial.codec,
+            streamBitrateKbps = initial.streamBitrateKbps,
+        ),
+    )
+    return stats
+}
+
 private val DarkInkColor = Color(0xFF111111)
 private const val BRIGHT_LUMINANCE_THRESHOLD = 0.34
+private val SOURCE_CODEC_REGEX = Regex("\\b(MP3|AAC|Opus|Ogg|Vorbis|M4A|WMA)\\b", RegexOption.IGNORE_CASE)
+private val SOURCE_KBPS_REGEX = Regex("(\\d+)\\s*kbps", RegexOption.IGNORE_CASE)
 
 /**
  * Resolves the single high-quality local tier ([LocalQuality.ATMOS] or [LocalQuality.LOSSLESS]) to display
@@ -97,6 +135,62 @@ fun singleQualityFor(
 fun losslessBadgeText(hiRes: Boolean): String = if (hiRes) "Hi-Res Lossless" else "Lossless"
 
 /**
+ * Minimalist quality badge info for lossy playback — both YouTube Music streams/cache/downloads
+ * (`isLocal = false`, broadcast waves icon) and local lossy files like MP3/AAC/Ogg (`isLocal = true`,
+ * vertical waveform bars icon). Always ordered **Codec first, Bitrate second**.
+ */
+data class LossyQualityBadge(
+    val isLocal: Boolean,
+    val codec: String,
+    val bitrateKbps: Int,
+) {
+    val bitrateText: String? get() = bitrateKbps.takeIf { it > 0 }?.let { "$it kbps" }
+    val displayText: String get() = listOfNotNull(codec.takeIf { it.isNotBlank() }, bitrateText).joinToString(" · ")
+}
+
+private fun normalizeLossyCodec(raw: String): String = when (raw.lowercase()) {
+    "opus" -> "Opus"
+    "vorbis" -> "Vorbis"
+    "ogg" -> "Ogg"
+    "mp3" -> "MP3"
+    "aac" -> "AAC"
+    "m4a" -> "AAC"
+    else -> raw
+}
+
+/**
+ * Resolves the minimalist lossy badge (YT stream or local MP3/AAC/Ogg) when Atmos / Lossless logos
+ * are not active. Always places Codec first and Bitrate next (e.g. `Opus · 256 kbps`, `MP3 · 320 kbps`).
+ */
+fun lossyBadgeFor(
+    stats: NerdStats,
+    qualities: LocalLossless.SongQualities,
+    active: LocalQuality?,
+    videoMode: Boolean,
+    skipping: Boolean = false,
+    showStreamQuality: Boolean = true,
+): LossyQualityBadge? {
+    if (videoMode || skipping || !showStreamQuality) return null
+    if (qualities.hasBothAtmosAndLossless || singleQualityFor(qualities, active, videoMode, skipping) != null) return null
+    val src = stats.source
+    val isLocal = active == LocalQuality.LOSSY ||
+        src.startsWith(OwnFiles.SOURCE) ||
+        src.startsWith("On this phone") ||
+        src.startsWith("Your file")
+    val codec = stats.codec.takeIf { it.isNotBlank() }?.let(::codecName)?.takeIf { it != "—" }
+        ?: (if (isLocal) qualities.lossy?.format?.takeIf { it.isNotBlank() } else null)
+        ?: SOURCE_CODEC_REGEX.find(src)?.groupValues?.getOrNull(1)?.let(::normalizeLossyCodec)
+        ?: stats.itag.takeIf { it > 0 }?.let { CachedFormat.codecOf(it) }
+        ?: ""
+    val bitrate = stats.streamBitrateKbps.takeIf { it > 0 }
+        ?: (if (isLocal) qualities.lossy?.bitrateKbps?.takeIf { it > 0 } else null)
+        ?: SOURCE_KBPS_REGEX.find(src)?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it > 0 }
+        ?: 0
+    if (codec.isBlank() && bitrate <= 0) return null
+    return LossyQualityBadge(isLocal = isLocal, codec = codec, bitrateKbps = bitrate)
+}
+
+/**
  * Estimates whether the rendered player backdrop behind the scrubber and quality badge is bright,
  * factoring in the active [PlayerBackground], artwork bitmap pixels in the lower-center zone,
  * scrim darkening, and blackout veil.
@@ -121,8 +215,8 @@ fun rememberBackdropIsBright(
     when (playerBg) {
         PlayerBackground.WHITE -> true
         PlayerBackground.BLACK, PlayerBackground.THEME, PlayerBackground.FOLLOW_PHONE -> false
-        PlayerBackground.BLUR -> {
-            val img = sharpImage ?: blurImage ?: return@remember false
+        PlayerBackground.BLUR, PlayerBackground.REFLECT_BLUR -> {
+            val img = (if (playerBg == PlayerBackground.BLUR) sharpImage else null) ?: blurImage ?: return@remember false
             val scrim = 1.3f - 0.95f * backdropShow.coerceAtLeast(0f)
             val scrimAlpha = (0.56f * scrim).coerceIn(0f, 0.90f)
             val blackout = backdropBlackout(backdropShow)
@@ -171,7 +265,7 @@ private fun sampleRegionLuminance(image: ImageBitmap, darkOverlayAlpha: Float): 
 }.getOrDefault(0.0)
 
 /**
- * Renders the bare Dolby Atmos, 16-bit Lossless, or 24-bit Hi-Res Lossless logo with zero bars,
+ * Renders the compact bare Dolby Atmos, 16-bit Lossless, or 24-bit Hi-Res Lossless logo with zero bars,
  * borders, pills, or backgrounds — matching Apple Music's clean typography directly on the backdrop.
  */
 @Composable
@@ -195,8 +289,8 @@ private fun QualityLogoContent(
                 modifier = modifier
                     .graphicsLayer { this.alpha = alpha }
                     .size(
-                        width = if (compact) 90.dp else 104.dp,
-                        height = if (compact) 12.8.dp else 14.8.dp,
+                        width = if (compact) 76.dp else 86.dp,
+                        height = if (compact) 10.9.dp else 12.3.dp,
                     ),
             )
         }
@@ -215,18 +309,17 @@ private fun QualityLogoContent(
                     modifier = Modifier
                         .graphicsLayer { this.alpha = alpha }
                         .size(
-                            width = if (compact) 18.dp else 21.dp,
-                            height = if (compact) 10.8.dp else 12.6.dp,
+                            width = if (compact) 14.5.dp else 16.5.dp,
+                            height = if (compact) 8.7.dp else 9.9.dp,
                         ),
                 )
-                Spacer(Modifier.width(if (compact) 4.5.dp else 5.5.dp))
+                Spacer(Modifier.width(if (compact) 4.dp else 4.5.dp))
                 Text(
                     text = losslessBadgeText(hiResLossless),
-                    style = if (compact) {
-                        MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp)
-                    } else {
-                        MaterialTheme.typography.bodySmall
-                    },
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontSize = if (compact) 10.5.sp else 11.5.sp,
+                        lineHeight = if (compact) 13.sp else 14.sp,
+                    ),
                     color = inkColor.copy(alpha = alpha),
                     maxLines = 1,
                 )
@@ -237,13 +330,99 @@ private fun QualityLogoContent(
 }
 
 /**
+ * Compact minimalist borderless badge for YouTube Music streams (`((•)) Opus · 256 kbps`)
+ * and local lossy files (`|||ı|| MP3 · 320 kbps`). Always Codec first, Bitrate next.
+ */
+@Composable
+fun LossyQualityBadgeView(
+    badge: LossyQualityBadge,
+    selected: Boolean = false,
+    compact: Boolean = false,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val brightBackdrop = LocalPlayerBackdropBright.current
+    val useDarkIcons = brightBackdrop && !PlayerInk.light
+    val inkColor = if (useDarkIcons) DarkInkColor else Color.White
+    val primaryAlpha = if (selected) 1f else 0.90f
+    val secondaryAlpha = if (selected) 0.85f else 0.68f
+    val dotAlpha = if (selected) 0.65f else 0.48f
+    val textStyle = MaterialTheme.typography.bodySmall.copy(
+        fontSize = if (compact) 10.5.sp else 11.5.sp,
+        lineHeight = if (compact) 13.sp else 14.sp,
+    )
+    val iconSize = if (compact) 12.dp else 13.5.dp
+    val tag = if (badge.isLocal) "lossyQualityBadge/local" else "lossyQualityBadge/stream"
+
+    Row(
+        modifier
+            .testTag(tag)
+            .semantics {
+                contentDescription = badge.displayText
+                role = Role.Button
+            }
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick,
+            )
+            .padding(horizontal = 8.dp, vertical = 1.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (badge.isLocal) {
+            Icon(
+                painter = painterResource(R.drawable.ic_local_audio_wave),
+                contentDescription = null,
+                tint = inkColor.copy(alpha = primaryAlpha),
+                modifier = Modifier.size(iconSize),
+            )
+        } else {
+            Icon(
+                imageVector = PrismIcons.Radio,
+                contentDescription = null,
+                tint = inkColor.copy(alpha = primaryAlpha),
+                modifier = Modifier.size(iconSize),
+            )
+        }
+        Spacer(Modifier.width(if (compact) 4.dp else 5.dp))
+        if (badge.codec.isNotBlank()) {
+            Text(
+                text = badge.codec,
+                style = textStyle,
+                color = inkColor.copy(alpha = primaryAlpha),
+                maxLines = 1,
+            )
+        }
+        badge.bitrateText?.let { kbps ->
+            if (badge.codec.isNotBlank()) {
+                Text(
+                    text = "  ·  ",
+                    style = textStyle,
+                    color = inkColor.copy(alpha = dotAlpha),
+                    maxLines = 1,
+                )
+            }
+            Text(
+                text = kbps,
+                style = textStyle.copy(fontFeatureSettings = "tnum"),
+                color = inkColor.copy(alpha = secondaryAlpha),
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+/**
  * Minimalist borderless quality bar right beneath the seek bar:
  * - When BOTH Dolby Atmos and Lossless files exist: shows a swipeable & tappable horizontal pager
  *   displaying the active logo (`Dolby Atmos` / `Lossless` for 16-bit / `Hi-Res Lossless` for 24-bit)
  *   with two clean dots (`• •`) centered underneath. Long-pressing opens Stats for Nerds.
  * - When ONLY ONE quality file (Atmos or Lossless/Hi-Res Lossless) exists: shows ONLY the standalone
  *   logo with NO dots and NO bars/borders around it. Tapping opens Stats for Nerds.
- * - When neither exists (e.g. AAC or YouTube stream): collapses away completely.
+ * - Otherwise (YouTube stream or local MP3/AAC/Ogg when Stream quality is enabled): shows a sleek
+ *   borderless icon + `Codec · Bitrate` badge (broadcast waves for YT streams, waveform bars for local lossy).
+ * - Automatically adds breathing space when the "Best part" chip is active under the seek bar.
  */
 @Composable
 fun LocalQualityBar(
@@ -255,48 +434,90 @@ fun LocalQualityBar(
     skipping: Boolean = false,
     statsSelected: Boolean = false,
     compact: Boolean = false,
+    stats: NerdStats = NerdStats(),
+    showStreamQuality: Boolean = true,
+    bestPartVisible: Boolean = false,
     modifier: Modifier = Modifier,
     onSelect: (LocalQuality) -> Unit,
     onOpenStats: () -> Unit,
 ) {
     val showPager = qualities.hasBothAtmosAndLossless && !videoMode && !skipping
     val singleQuality = singleQualityFor(qualities, active, videoMode, skipping)
-    val visible = showPager || singleQuality != null
+    val lossyBadge = if (!showPager && singleQuality == null) {
+        lossyBadgeFor(stats, qualities, active, videoMode, skipping, showStreamQuality)
+    } else null
+    val visible = showPager || singleQuality != null || lossyBadge != null
     val hiResLossless = qualities.lossless?.isHiResLossless == true
     val preferred = com.prism.music.ui.theme.LocalContainer.current.localLossless.preferredQuality.value
     val effectiveActive = active ?: preferred
+    val lift by animateDpAsState(
+        targetValue = when {
+            bestPartVisible -> if (compact) (-4).dp else (-6).dp
+            showPager -> if (compact) 5.dp else 6.dp
+            else -> if (compact) 6.dp else 7.dp
+        },
+        animationSpec = tween(280, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+        label = "qualityBarLift",
+    )
+    val bottomClearance = if (compact) 4.dp else 8.dp
 
-    AnimatedVisibility(
-        visible = visible,
-        modifier = modifier,
-        enter = expandVertically(tween(240), expandFrom = Alignment.Top) + fadeIn(tween(200)),
-        exit = shrinkVertically(tween(200), shrinkTowards = Alignment.Top) + fadeOut(tween(160)),
-    ) {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .padding(top = 0.dp, bottom = if (compact) 2.dp else 4.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (showPager) {
-                key(songKey) {
-                    LocalQualityPager(
-                        active = effectiveActive,
-                        hiResLossless = hiResLossless,
-                        switching = switching,
-                        compact = compact,
-                        onSelect = onSelect,
-                        onOpenStats = onOpenStats,
-                    )
+    Box(
+        modifier
+            .fillMaxWidth()
+            .layout { measurable, constraints ->
+                val p = measurable.measure(constraints)
+                if (p.height == 0) {
+                    layout(p.width, 0) {}
+                } else {
+                    val liftPx = lift.roundToPx()
+                    val h = (p.height - liftPx).coerceAtLeast(0)
+                    layout(p.width, h) { p.placeRelative(0, -liftPx) }
                 }
-            } else if (singleQuality != null) {
-                SingleQualityBadge(
-                    quality = singleQuality,
-                    hiResLossless = hiResLossless,
-                    selected = statsSelected,
-                    compact = compact,
-                    onClick = onOpenStats,
-                )
+            },
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        AnimatedVisibility(
+            visible = visible,
+            enter = expandVertically(tween(240), expandFrom = Alignment.Top, clip = false) + fadeIn(tween(180)),
+            exit = shrinkVertically(tween(200), shrinkTowards = Alignment.Top, clip = false) + fadeOut(tween(140)),
+        ) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = bottomClearance),
+                contentAlignment = Alignment.Center,
+            ) {
+                when {
+                    showPager -> {
+                        key(songKey) {
+                            LocalQualityPager(
+                                active = effectiveActive,
+                                hiResLossless = hiResLossless,
+                                switching = switching,
+                                compact = compact,
+                                onSelect = onSelect,
+                                onOpenStats = onOpenStats,
+                            )
+                        }
+                    }
+                    singleQuality != null -> {
+                        SingleQualityBadge(
+                            quality = singleQuality,
+                            hiResLossless = hiResLossless,
+                            selected = statsSelected,
+                            compact = compact,
+                            onClick = onOpenStats,
+                        )
+                    }
+                    lossyBadge != null -> {
+                        LossyQualityBadgeView(
+                            badge = lossyBadge,
+                            selected = statsSelected,
+                            compact = compact,
+                            onClick = onOpenStats,
+                        )
+                    }
+                }
             }
         }
     }
@@ -335,7 +556,7 @@ fun SingleQualityBadge(
                 indication = null,
                 onClick = onClick,
             )
-            .padding(horizontal = 10.dp, vertical = 4.dp),
+            .padding(horizontal = 8.dp, vertical = 1.dp),
         contentAlignment = Alignment.Center,
     ) {
         QualityLogoContent(
@@ -430,8 +651,8 @@ fun LocalQualityPager(
             userScrollEnabled = !switching,
             beyondViewportPageCount = 1,
             modifier = Modifier
-                .width(if (compact) 208.dp else 236.dp)
-                .height(if (compact) 24.dp else 28.dp),
+                .width(if (compact) 184.dp else 210.dp)
+                .height(if (compact) 18.dp else 20.dp),
         ) { page ->
             val pageQuality = if (page == 0) LocalQuality.ATMOS else LocalQuality.LOSSLESS
             val pageOffset = abs((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction).coerceIn(0f, 1f)
@@ -474,14 +695,14 @@ fun LocalQualityPager(
             }
         }
 
-        Spacer(Modifier.height(if (compact) 4.dp else 6.dp))
+        Spacer(Modifier.height(if (compact) 2.5.dp else 3.dp))
 
         // Two minimal pagination dots under the logo (Atmos = left dot, Lossless / Hi-Res Lossless = right dot).
         Row(
-            horizontalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (compact) 4.5.dp else 5.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            val dotSize = if (compact) 5.dp else 5.5.dp
+            val dotSize = if (compact) 4.dp else 4.5.dp
             for (i in 0..1) {
                 val dist = abs((pagerState.currentPage + pagerState.currentPageOffsetFraction) - i).coerceIn(0f, 1f)
                 val dotAlpha = 0.96f - 0.58f * dist
