@@ -121,16 +121,36 @@ internal fun WidePlayerContent(
     val window = LocalWindowLayout.current
     val density = LocalDensity.current
 
+    val localQualities by pc.localQualities.collectAsState()
+    val activeLocalQuality by pc.activeLocalQuality.collectAsState()
+    val qualitySwitching by pc.qualitySwitching.collectAsState()
+    val hasQualityLogo = (localQualities.hasBothAtmosAndLossless || singleQualityFor(localQualities, activeLocalQuality, videoMode) != null) && !videoMode
     val pastStart by androidx.compose.runtime.remember { androidx.compose.runtime.derivedStateOf { position.value > 3000 } }
     val deck: @Composable (short: Boolean) -> Unit = { short ->
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             // What's on the player (1.8.0) hides parts here too.
             if (settings.shows(PlayerPart.PROGRESS)) {
+                val toggleStatsPane = { onPane(if (pane == PlayerPane.STATS) PlayerPane.LYRICS else PlayerPane.STATS) }
                 PlayheadScrubber(position, pc.shownDuration) {
-                    if (!BestPartChip() && settings.showQuality) QualityLabel(Modifier.align(Alignment.Center), selected = pane == PlayerPane.STATS) {
-                        onPane(if (pane == PlayerPane.STATS) PlayerPane.LYRICS else PlayerPane.STATS)
+                    if (!BestPartChip() && !hasQualityLogo && settings.showQuality) {
+                        QualityLabel(
+                            Modifier.align(Alignment.Center),
+                            selected = pane == PlayerPane.STATS,
+                            onClick = toggleStatsPane,
+                        )
                     }
                 }
+                LocalQualityBar(
+                    songKey = song.id,
+                    qualities = localQualities,
+                    active = activeLocalQuality,
+                    switching = qualitySwitching,
+                    videoMode = videoMode,
+                    statsSelected = pane == PlayerPane.STATS,
+                    compact = short,
+                    onSelect = { pc.setLocalQuality(it) },
+                    onOpenStats = toggleStatsPane,
+                )
                 Spacer(Modifier.height(if (short) 2.dp else 8.dp))
             }
             TransportRow(

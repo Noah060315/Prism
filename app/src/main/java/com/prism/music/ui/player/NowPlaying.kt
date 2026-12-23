@@ -383,6 +383,15 @@ fun NowPlayingScreen(onCollapse: () -> Unit) {
     val hasNext by pc.hasNext.collectAsState()
     val hasPrevious by pc.hasPrevious.collectAsState()
     val liked by c.library.likedIds.collectAsState()
+    val localQualities by pc.localQualities.collectAsState()
+    val activeLocalQuality by pc.activeLocalQuality.collectAsState()
+    val qualitySwitching by pc.qualitySwitching.collectAsState()
+    val hasQualityLogo = (localQualities.hasBothAtmosAndLossless || singleQualityFor(localQualities, activeLocalQuality, videoMode, skippingTo != null) != null) && !videoMode && skippingTo == null
+    LaunchedEffect(song.id) {
+        if (c.localLossless.hasPermission() && c.localLossless.found.value < 0) {
+            c.localLossless.scan(lossless = true, lossy = true, atmos = true, includeAllLossy = true)
+        }
+    }
 
     // #280: "Reopen on the last page". Nothing's read or written with it off.
     val pageMemory = remember(settings.behavior.playerRemembersPage) { if (settings.behavior.playerRemembersPage) PlayerPageMemory(view.context) else null }
@@ -804,6 +813,18 @@ fun NowPlayingScreen(onCollapse: () -> Unit) {
         fullBlur < 0.5f && !(settings.immersivePlayer && (!videoMode || settings.view.immersiveVideo))
     PlayerInk.light = inkLight
     DisposableEffect(Unit) { onDispose { PlayerInk.light = false } }
+    val brightBackdrop = rememberBackdropIsBright(
+        playerBg = playerBg,
+        blurImage = blurImage,
+        sharpImage = sharpImage,
+        mesh = mesh,
+        coverGradient = coverGradient,
+        backdropShow = settings.player.backdropShow,
+        gradientDepth = settings.view.gradientDepth,
+        fullBlur = fullBlur,
+        canvasBehind = canvasBehind,
+        videoBehind = videoBehind,
+    )
     // The status bar's and the navigation bar's icons dark over it too.
     DisposableEffect(inkLight, settings.player.navBand) {
         if (!inkLight) return@DisposableEffect onDispose {}
@@ -981,7 +1002,10 @@ fun NowPlayingScreen(onCollapse: () -> Unit) {
         return
     }
 
-    androidx.compose.runtime.CompositionLocalProvider(LocalVisualizer provides viz) {
+    androidx.compose.runtime.CompositionLocalProvider(
+        LocalVisualizer provides viz,
+        LocalPlayerBackdropBright provides brightBackdrop,
+    ) {
     Box(
         Modifier
             .fillMaxSize()
@@ -1002,6 +1026,7 @@ fun NowPlayingScreen(onCollapse: () -> Unit) {
             .onPreviewKeyEvent { canvasTouches.tryEmit(Unit); false },
     ) {
         // ------------------------------------------------ Backdrop
+        Box(Modifier.fillMaxSize()) {
         when (playerBg) {
             com.prism.music.data.prefs.PlayerBackground.MESH -> {
                 if (fullBlur < 1f) ArtworkMeshBackdrop(
@@ -1134,6 +1159,7 @@ fun NowPlayingScreen(onCollapse: () -> Unit) {
         }
         // Status-bar scrim (none on the White background, whose status bar has dark icons)
         if (!inkLight) Box(Modifier.fillMaxWidth().height(statusTop + DISMISS_STRIP).background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.32f), Color.Transparent))))
+        }
 
         val dismissGesture = Modifier.pointerInput(Unit) {
             detectVerticalDragGestures(
@@ -1717,11 +1743,30 @@ fun NowPlayingScreen(onCollapse: () -> Unit) {
                             spacing.parts.forEachIndexed { i, part ->
                                 when (part) {
                                     com.prism.music.data.prefs.DeckPart.STRIP -> CurrentLyricStrip(lyricsState, isPlaying && !covered && !controlsGone, overScrubber = stripOverScrubber(spacing.parts, i), singleLine = compact, onClick = openLyrics)
-                                    com.prism.music.data.prefs.DeckPart.SCRUBBER -> PlayheadScrubber(position, pc.shownDuration) {
-                                        // Settings → Player → "Stream quality" hides it (the full stats stay in the ⋯ menu).
-                                        // In a song's opening seconds the middle offers its best part instead, while it's still ahead.
-                                        // Q0 (1.8.8.5): nothing during a skip-blend; until the hand-over the stream is still the old song's.
-                                        if (!SingWord() && !BestPartChip() && settings.showQuality && skippingTo == null) QualityLabel(Modifier.align(Alignment.Center), selected = statsOpen) { toggleStats() }
+                                    com.prism.music.data.prefs.DeckPart.SCRUBBER -> Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                                        PlayheadScrubber(position, pc.shownDuration) {
+                                            // Settings → Player → "Stream quality" hides it (the full stats stay in the ⋯ menu).
+                                            // In a song's opening seconds the middle offers its best part instead, while it's still ahead.
+                                            // Q0 (1.8.8.5): nothing during a skip-blend; until the hand-over the stream is still the old song's.
+                                            if (!SingWord() && !BestPartChip() && !hasQualityLogo && settings.showQuality && skippingTo == null) {
+                                                QualityLabel(
+                                                    Modifier.align(Alignment.Center),
+                                                    selected = statsOpen,
+                                                ) { toggleStats() }
+                                            }
+                                        }
+                                        LocalQualityBar(
+                                            songKey = song.id,
+                                            qualities = localQualities,
+                                            active = activeLocalQuality,
+                                            switching = qualitySwitching,
+                                            videoMode = videoMode,
+                                            skipping = skippingTo != null,
+                                            statsSelected = statsOpen,
+                                            compact = small || compact,
+                                            onSelect = { pc.setLocalQuality(it) },
+                                            onOpenStats = { toggleStats() },
+                                        )
                                     }
                                     com.prism.music.data.prefs.DeckPart.TRANSPORT ->
                                         TransportRow(

@@ -1801,8 +1801,9 @@ fun PlayerMarquee(text: androidx.compose.ui.text.AnnotatedString, style: TextSty
  */
 fun qualityText(stats: com.prism.music.playback.NerdStats): String {
     val codec = stats.codec.takeIf { it.isNotBlank() }?.let(::codecName).orEmpty()
-    val lossless = stats.source.startsWith("Lossless") ||
-        listOf("flac", "alac", "wav", "pcm", "aiff", "raw").any { stats.codec.contains(it, true) }
+    val atmos = stats.source.startsWith("Dolby Atmos") || com.prism.music.data.local.OwnFiles.isAtmosMime(stats.codec)
+    val lossless = !atmos && (stats.source.startsWith("Lossless") ||
+        listOf("flac", "alac", "wav", "pcm", "aiff", "raw").any { stats.codec.contains(it, true) })
     return when {
         stats.source == "Downloaded" -> {
             val detail = when {
@@ -1814,6 +1815,13 @@ fun qualityText(stats: com.prism.music.playback.NerdStats): String {
         // One of your own files (#314): "MP3 · 320 kbps, from your file".
         stats.source.startsWith(com.prism.music.data.local.OwnFiles.SOURCE + " · ") ->
             tr(R.string.x_from_your_file, stats.source.removePrefix(com.prism.music.data.local.OwnFiles.SOURCE + " · "))
+        atmos -> {
+            listOfNotNull(
+                "Dolby Atmos",
+                stats.streamBitrateKbps.takeIf { it > 0 }?.let { "$it kbps" },
+                stats.sampleRate.takeIf { it > 0 }?.let(::sampleRateText),
+            ).joinToString(" · ")
+        }
         lossless -> {
             // The file's own format when Prism knows it ("On this phone · WAV", "Lossless · FLAC on this phone").
             val named = Regex("\\b(WAV|AIFF|FLAC|ALAC)\\b").find(stats.source)?.value

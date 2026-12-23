@@ -313,7 +313,7 @@ open class PlaybackService : MediaLibraryService(), Player.Listener {
                 super.buildAudioRenderers(context, extensionRendererMode, mediaCodecSelector, enableDecoderFallback, audioSink, eventHandler, eventListener, out)
                 FlacFloatGuardRenderer.install(out, context, mediaCodecSelector, enableDecoderFallback, audioSink, eventHandler, eventListener)
             }
-        }
+        }.setEnableDecoderFallback(true)
         // One reading of "Pause for navigation voice" for both the builder and [focusRoute], so they can't disagree (I41).
         val pauseOnDuckAtStart = c.settings.current.behavior.pauseOnDuck
         player = ExoPlayer.Builder(this, renderers)
@@ -1507,11 +1507,27 @@ open class PlaybackService : MediaLibraryService(), Player.Listener {
             // Set aside, the song is noted, and Stats for nerds says on it why the stream plays (1.8.4.1).
             if (!c.localLossless.setAside(id)) { failAndSkip(error); return }
             AudioDiagnostics.log("error", "$id's ALAC file won't decode here: its stream plays instead")
+            c.player.noteLocalQuality(id, null)
             c.nerdStats.value = c.nerdStats.value.copy(undecodedFile = c.localLossless.streamInstead[id].orEmpty())
             player.seekToDefaultPosition(idx)
             player.prepare()
             player.play()
             return
+        }
+        if (format?.sampleMimeType?.let(com.prism.music.data.local.OwnFiles::isAtmosMime) == true) {
+            val idx = player.currentMediaItemIndex
+            val pos = player.currentPosition.coerceAtLeast(0L)
+            if (c.localLossless.setAside(id)) {
+                AudioDiagnostics.log("error", "$id's Dolby Atmos file won't decode here (${error.errorCodeName}): falling back")
+                c.player.noteLocalQuality(id, null)
+                c.localLossless.songQualityOverrides[id] = com.prism.music.data.local.LocalQuality.LOSSLESS
+                val song = player.currentMediaItem?.toSong()
+                if (song != null) swapInPlace(idx, song.toMediaItem(videoId = null, quality = "lossless"))
+                player.seekTo(idx, pos)
+                player.prepare()
+                player.play()
+                return
+            }
         }
         // It turned out to be a live stream (a "Listen together" station): play it again as one, from its HLS manifest.
         val live = generateSequence(error as Throwable) { it.cause }.filterIsInstance<com.prism.music.data.stream.LiveStreamException>().firstOrNull()
@@ -2559,6 +2575,85 @@ open class PlaybackService : MediaLibraryService(), Player.Listener {
         return null
     }
 
+    /** Available local quality files (Dolby Atmos, Lossless, Lossy) matching [song]. */
+    fun qualitiesFor(song: Song): com.prism.music.data.local.LocalLossless.SongQualities {
+        val selfTrack = if (song.isLocal) c.localMusic.track(song.id)?.let { c.localLossless.trackForLocal(it) } else null
+        return c.localLossless.variants(
+            song,
+            selfTrack = selfTrack,
+            lossless = true,
+            atmos = true,
+            lossy = true,
+            strictLossy = false,
+        )
+    }
+
+    /**
+     * Switches the currently playing song between its local Dolby Atmos (`eac3-joc`) and Lossless (`flac`/`alac`/`wav`)
+     * files in place, keeping the exact playback time (refined by [LocalQualitySync] acoustic alignment when masters
+     * differ in intro/leading silence).
+     */
+    suspend fun setLocalQuality(target: com.prism.music.data.local.LocalQuality): Boolean {
+        if (target != com.prism.music.data.local.LocalQuality.ATMOS && target != com.prism.music.data.local.LocalQuality.LOSSLESS) return false
+        val idx = player.currentMediaItemIndex
+        val item = player.currentMediaItem ?: return false
+        val song = item.toSong() ?: return false
+        val variants = withContext(Dispatchers.IO) { qualitiesFor(song) }
+        val atmos = variants.atmos ?: return false
+        val lossless = variants.lossless ?: return false
+        if (player.currentMediaItemIndex != idx || player.currentMediaItem?.mediaId != song.id) return false
+
+        val currentQuality = c.localLossless.matched[song.id]?.quality ?: c.player.activeLocalQuality.value
+        if (currentQuality == target && item.videoModeId == null) return true
+
+        c.localLossless.songQualityOverrides[song.id] = target
+        if (!song.isLocal) c.localLossless.setPreferredQuality(target)
+
+        val toAtmos = target == com.prism.music.data.local.LocalQuality.ATMOS
+        val fromAtmos = currentQuality == com.prism.music.data.local.LocalQuality.ATMOS
+        val targetTrack = if (toAtmos) atmos else lossless
+        val nowPos = player.currentPosition.coerceAtLeast(0L)
+        val playWhenReady = player.playWhenReady
+        val knownLag = if (currentQuality == com.prism.music.data.local.LocalQuality.ATMOS || currentQuality == com.prism.music.data.local.LocalQuality.LOSSLESS) {
+            c.localQualitySync.cached(lossless, atmos)
+        } else null
+        val seekPos = LocalQualitySync.targetPositionMs(
+            currentPositionMs = nowPos,
+            fromAtmos = fromAtmos,
+            toAtmos = toAtmos,
+            lagMs = knownLag,
+            targetDurationMs = targetTrack.durationMs,
+        )
+        val qualityTag = if (toAtmos) "atmos" else "lossless"
+        val newItem = song.toMediaItem(videoId = null, quality = qualityTag)
+        swapInPlace(idx, newItem)
+        player.seekTo(idx, seekPos)
+        player.playWhenReady = playWhenReady
+        if (player.playbackState == Player.STATE_IDLE) player.prepare()
+        videoWatchdog?.cancel()
+        c.player.noteLocalQuality(song.id, target)
+        AudioDiagnostics.log("song", "${song.id}: switched local quality to $target at $seekPos ms (from $nowPos ms, lag=$knownLag)")
+
+        // If acoustic time alignment wasn't cached yet, refine the playhead once it completes within a few seconds.
+        if (knownLag == null && (currentQuality == com.prism.music.data.local.LocalQuality.ATMOS || currentQuality == com.prism.music.data.local.LocalQuality.LOSSLESS)) {
+            val switchedAt = SystemClock.elapsedRealtime()
+            scope.launch {
+                val lag = c.localQualitySync.lagMs(lossless, atmos) ?: return@launch
+                val cur = player.currentMediaItem
+                if (kotlin.math.abs(lag) >= 80L && cur?.mediaId == song.id && cur.qualityTag == qualityTag &&
+                    SystemClock.elapsedRealtime() - switchedAt < 6_000L
+                ) {
+                    val delta = if (toAtmos) lag else -lag
+                    val corrected = (player.currentPosition + delta).coerceAtLeast(0L)
+                    val clamped = if (targetTrack.durationMs > 500L) corrected.coerceAtMost(targetTrack.durationMs - 250L) else corrected
+                    player.seekTo(clamped)
+                    AudioDiagnostics.log("song", "${song.id}: refined $target time match by $delta ms")
+                }
+            }
+        }
+        return true
+    }
+
     private var videoWatchdog: Job? = null
 
     /**
@@ -3301,17 +3396,45 @@ open class PlaybackService : MediaLibraryService(), Player.Listener {
     }
 
     private fun losslessFileFor(item: MediaItem): android.net.Uri? {
-        // Local music always plays from its file.
+        val explicit = when (item.qualityTag) {
+            "atmos" -> com.prism.music.data.local.LocalQuality.ATMOS
+            "lossless" -> com.prism.music.data.local.LocalQuality.LOSSLESS
+            else -> null
+        }
+        // Local music always plays from a file on the phone (or its toggled Atmos/Lossless sibling).
         if (item.mediaId.startsWith(Song.LOCAL_PREFIX)) {
+            val localTrack = c.localMusic.track(item.mediaId)
+            val selfTrack = localTrack?.let { c.localLossless.trackForLocal(it) }
+            val wanted = explicit ?: c.localLossless.songQualityOverrides[item.mediaId]
+            val song = item.toSong()
+            val chosen = if (wanted != null && selfTrack != null && wanted != selfTrack.quality && song != null) {
+                c.localLossless.variants(song, selfTrack = selfTrack, lossless = true, atmos = true, lossy = true, strictLossy = false).trackFor(wanted) ?: selfTrack
+            } else {
+                selfTrack
+            }
+            if (chosen != null) {
+                c.localLossless.matched[item.mediaId] = chosen
+                val source = when (chosen.quality) {
+                    com.prism.music.data.local.LocalQuality.ATMOS -> "Dolby Atmos · ${chosen.format} on this phone"
+                    com.prism.music.data.local.LocalQuality.LOSSLESS -> "On this phone · ${chosen.format}"
+                    com.prism.music.data.local.LocalQuality.LOSSY -> "On this phone · ${chosen.format}"
+                }
+                c.streamDetails[item.mediaId] = source to null
+                scope.launch {
+                    applyStreamStats(item.mediaId)
+                    c.player.noteLocalQuality(item.mediaId, chosen.quality)
+                }
+                return chosen.uri
+            }
             val uri = c.localMusic.uriFor(item.mediaId) ?: return null
-            val format = c.localMusic.track(item.mediaId)?.mime?.let(::fileFormatName)
+            val format = localTrack?.mime?.let(::fileFormatName)
             c.streamDetails[item.mediaId] = "On this phone" + (format?.let { " · $it" } ?: "") to null
             scope.launch { applyStreamStats(item.mediaId) }
             return uri
         }
         // A file on the phone picked as this song's version (1.8.3, #243): played from the file, whatever the lossless
-        // switches say. A file that's gone plays the song as usual.
-        c.versions.fileOf(item.mediaId)?.let { file ->
+        // switches say (unless explicitly toggled between Atmos/Lossless). A file that's gone plays the song as usual.
+        if (explicit == null) c.versions.fileOf(item.mediaId)?.let { file ->
             // Once the phone's files have been read, only one that's still there (before that, its MediaStore address).
             (c.localMusic.track(file)?.uri ?: c.localMusic.uriFor(file).takeIf { !c.localMusic.scanned.value })?.let { uri ->
                 val format = c.localMusic.track(file)?.mime?.let(::fileFormatName)
@@ -3320,14 +3443,36 @@ open class PlaybackService : MediaLibraryService(), Player.Listener {
                 return uri
             }
         }
-        // Lossless files need lossless playback, as in 1.8.0; your own MP3/AAC/Ogg files (#314) need only their switch,
-        // and give way to a lossless file of the same song ([com.prism.music.data.local.PlaySourceRule]).
-        val kinds = com.prism.music.data.local.OwnFiles.kinds(c.settings.current)
-        if (!kinds.any) return null
+        // Always choose a matching local file (Dolby Atmos, Lossless, or Lossy/AAC) whenever locally present on the
+        // phone instead of streaming YouTube Music.
+        if (c.localLossless.found.value < 0 && c.localLossless.hasPermission()) {
+            scope.launch {
+                c.localLossless.scan(lossless = true, lossy = true, atmos = true, includeAllLossy = true)
+            }
+        }
+        if (!c.localLossless.hasPermission() && c.localLossless.tracks.isEmpty() && explicit == null) return null
         val song = item.toSong() ?: return null
-        val track = c.localLossless.match(song, lossless = kinds.lossless, lossy = kinds.lossy) ?: return null
-        c.streamDetails[song.id] = (if (track.lossy) com.prism.music.data.local.OwnFiles.source(track) else "Lossless · ${track.format} on this phone") to null
-        scope.launch { applyStreamStats(song.id) }
+        val track = c.localLossless.match(
+            song,
+            lossless = true,
+            lossy = true,
+            preferred = explicit,
+            atmos = true,
+            strictLossy = false,
+        ) ?: run {
+            scope.launch { c.player.noteLocalQuality(song.id, null) }
+            return null
+        }
+        val source = when (track.quality) {
+            com.prism.music.data.local.LocalQuality.ATMOS -> "Dolby Atmos · ${track.format} on this phone"
+            com.prism.music.data.local.LocalQuality.LOSSLESS -> "Lossless · ${track.format} on this phone"
+            com.prism.music.data.local.LocalQuality.LOSSY -> com.prism.music.data.local.OwnFiles.source(track)
+        }
+        c.streamDetails[song.id] = source to null
+        scope.launch {
+            applyStreamStats(song.id)
+            c.player.noteLocalQuality(song.id, track.quality)
+        }
         return track.uri
     }
 

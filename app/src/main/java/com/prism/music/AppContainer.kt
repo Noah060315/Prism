@@ -574,11 +574,26 @@ class AppContainer(val app: Application) {
     /** Liked songs mirrored into a real YouTube Music playlist, when the listener turns that on. */
     val likedPlaylist = com.prism.music.data.LikedPlaylist(this)
     val localLossless = com.prism.music.data.local.LocalLossless(app)
+    val localQualitySync by lazy { com.prism.music.playback.LocalQualitySync(app, scope) }
     /** Library → Local music: the phone's own music files. */
     val localMusic = com.prism.music.data.local.LocalMusic(app, scope) { settings.current.behavior.localSkipFolders }.also { music ->
         music.start()
         // #207, #249: folders ticked or unticked (or brought back by a restored backup).
         scope.launch { settings.flow.map { it.behavior.localSkipFolders }.distinctUntilChanged().drop(1).collect { music.rescan() } }
+        // Keep LocalLossless indexed whenever audio permission is granted so local files always play instead of
+        // streaming and Atmos/Lossless switching works immediately.
+        scope.launch {
+            if (localLossless.hasPermission() && localLossless.found.value < 0) {
+                localLossless.scan(lossless = true, lossy = true, atmos = true, includeAllLossy = true)
+            }
+        }
+        scope.launch {
+            music.scanned.collect { scanned ->
+                if (scanned && localLossless.hasPermission() && localLossless.found.value < 0) {
+                    localLossless.scan(lossless = true, lossy = true, atmos = true, includeAllLossy = true)
+                }
+            }
+        }
     }
     val losslessSync by lazy { com.prism.music.download.LosslessSync(app, this) }
     // Started only after localLossless exists: a launch from an earlier init block can run on a
