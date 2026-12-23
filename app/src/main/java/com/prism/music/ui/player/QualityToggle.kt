@@ -53,7 +53,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.ColorUtils
@@ -223,11 +222,11 @@ private fun QualityLogoContent(
                 Spacer(Modifier.width(if (compact) 4.5.dp else 5.5.dp))
                 Text(
                     text = losslessBadgeText(hiResLossless),
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontSize = if (compact) 12.sp else 13.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = (-0.1).sp,
-                    ),
+                    style = if (compact) {
+                        MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp)
+                    } else {
+                        MaterialTheme.typography.bodySmall
+                    },
                     color = inkColor.copy(alpha = alpha),
                     maxLines = 1,
                 )
